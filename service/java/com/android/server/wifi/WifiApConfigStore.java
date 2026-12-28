@@ -419,6 +419,32 @@ public class WifiApConfigStore {
         } else if (bands.length > 0 && newChannels.valueAt(0) == 0) {
             convertedConfigBuilder.setBand(newChannels.keyAt(0));
         }
+        // A saved WPA3 or WPA2/WPA3 hotspot can never start on a device whose soft AP has no
+        // WPA3-SAE support: SoftApManager rejects it ("SAE requires HAL support") on every
+        // try. Only a restored backup gets converted (resetToDefaultForUnsupportedConfig),
+        // but Settings can still save such a config, so use WPA2 for it here and keep the
+        // user's password when WPA2 accepts it. 6 GHz needs WPA3, so leave that alone.
+        boolean has6g = false;
+        for (int i = 0; i < newChannels.size(); i++) {
+            has6g |= (newChannels.keyAt(i) & SoftApConfiguration.BAND_6GHZ) != 0;
+        }
+        if (!has6g && !ApConfigUtil.isWpa3SaeSupported(mContext)
+                && (config.getSecurityType() == SECURITY_TYPE_WPA3_SAE
+                || config.getSecurityType() == SECURITY_TYPE_WPA3_SAE_TRANSITION)) {
+            // SoftApConfiguration.Builder.setPassphrase skips length/ASCII checks on Android 13+,
+            // so validate explicitly for WPA2-PSK before keeping the user's passphrase.
+            String passphrase = config.getPassphrase();
+            boolean validWpa2Passphrase = !TextUtils.isEmpty(passphrase)
+                    && validateApConfigAsciiPreSharedKey(SECURITY_TYPE_WPA2_PSK, passphrase)
+                    && passphrase.getBytes(StandardCharsets.UTF_8).length <= PSK_SAE_ASCII_MAX_LEN
+                    && (!mContext.getResourceCache().getBoolean(
+                            R.bool.config_wifiSoftapPassphraseAsciiEncodableCheck)
+                        || StandardCharsets.US_ASCII.newEncoder().canEncode(passphrase));
+            convertedConfigBuilder.setPassphrase(
+                    validWpa2Passphrase ? passphrase : generatePassword(),
+                    SECURITY_TYPE_WPA2_PSK);
+            Log.i(TAG, "Soft AP has no WPA3-SAE support, using WPA2 for the hotspot");
+        }
         return convertedConfigBuilder.build();
     }
 
